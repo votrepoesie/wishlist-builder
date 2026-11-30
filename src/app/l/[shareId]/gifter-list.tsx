@@ -216,6 +216,8 @@ function GiftCard({
     >
       <ItemThumb
         src={item.image_url}
+        bg={item.image_bg}
+        url={item.url}
         className={cn("size-20 sm:aspect-square sm:size-auto sm:w-full", claimedByOther && "opacity-50")}
       />
       <div className="flex min-w-0 flex-1 flex-col gap-2">

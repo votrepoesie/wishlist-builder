@@ -6,6 +6,7 @@ import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Textarea } from "@/components/ui/textarea"
 import { ItemThumb } from "@/components/item-thumb"
+import { storeFromUrl } from "@/lib/store"
 import { cn } from "@/lib/utils"
 import { PRIORITIES, type Item, type Priority } from "@/lib/types"
 import type { ItemInput } from "@/app/dashboard/actions"
@@ -47,9 +48,17 @@ export function ItemForm({ id, initial, onSubmit, error }: Props) {
   const [fetching, setFetching] = useState(false)
   const [filled, setFilled] = useState(false)
   const [priceMissing, setPriceMissing] = useState(false)
+  // Why the lookup came back without a photo: the store refused us, or the page had none.
+  const [noPhoto, setNoPhoto] = useState<"blocked" | "missing" | null>(null)
+  const [photoOpen, setPhotoOpen] = useState(false)
   // Fields the user typed into — autofill never overwrites these.
-  const touched = useRef(new Set<keyof Fields>(initial ? ["title", "price_text", "image_url"] : []))
-  const lastFetched = useRef(initial?.url ?? "")
+  const touched = useRef(
+    new Set<keyof Fields>(
+      initial ? ["title", "price_text", ...(initial.image_url ? (["image_url"] as const) : [])] : []
+    )
+  )
+  // Editing an item with no photo: look the link up again so we can say why.
+  const lastFetched = useRef(initial?.image_url ? (initial.url ?? "") : "")
 
   const set = <K extends keyof Fields>(key: K, value: Fields[K], byUser = true) => {
     if (byUser) touched.current.add(key)
@@ -65,6 +74,7 @@ export function ItemForm({ id, initial, onSubmit, error }: Props) {
       setFetching(true)
       setFilled(false)
       setPriceMissing(false)
+      setNoPhoto(null)
       try {
         const res = await fetch("/api/unfurl", {
           method: "POST",
@@ -72,7 +82,7 @@ export function ItemForm({ id, initial, onSubmit, error }: Props) {
           body: JSON.stringify({ url }),
           signal: controller.signal,
         })
-        const data: { title?: string; image?: string; price?: string } = await res.json()
+        const data: { title?: string; image?: string; price?: string; blocked?: true } = await res.json()
         let any = false
         setF((prev) => {
           const next = { ...prev }
@@ -83,6 +93,10 @@ export function ItemForm({ id, initial, onSubmit, error }: Props) {
         })
         setFilled(any)
         setPriceMissing(!data.price && !touched.current.has("price_text"))
+        if (!data.image && !touched.current.has("image_url")) {
+          setNoPhoto(data.blocked ? "blocked" : "missing")
+          setPhotoOpen(true)
+        }
       } catch {
         // Autofill is best-effort; manual entry still works.
       } finally {
@@ -94,6 +108,9 @@ export function ItemForm({ id, initial, onSubmit, error }: Props) {
       controller.abort()
     }
   }, [f.url])
+
+  const store = storeFromUrl(looksLikeUrl(f.url) ? f.url.trim() : null)
+  const showPhotoHelp = !f.image_url && !!store && !fetching
 
   return (
     <form
@@ -118,6 +135,8 @@ export function ItemForm({ id, initial, onSubmit, error }: Props) {
         <p className="flex h-4 items-center gap-1.5 text-xs text-muted-foreground" aria-live="polite">
           {fetching ? (
             <><Loader2 className="size-3 animate-spin" /> Looking up details…</>
+          ) : noPhoto === "blocked" && store ? (
+            <>{store.name} blocked us, so we guessed the name from the link.</>
           ) : filled ? (
             <><Sparkles className="size-3" /> Filled in from the link. Edit anything.</>
           ) : null}
@@ -127,12 +146,12 @@ export function ItemForm({ id, initial, onSubmit, error }: Props) {
       <div className="flex gap-3">
         {f.image_url && (
           <div className="relative">
-            <ItemThumb src={f.image_url} className="size-20" />
+            <ItemThumb src={f.image_url} url={f.url} className="size-20" />
             <button
               type="button"
               onClick={() => set("image_url", "")}
               className="absolute -top-2 -right-2 flex size-6 items-center justify-center rounded-full border bg-background shadow-sm"
-              aria-label="Remove image"
+              aria-label="Remove photo"
             >
               <X className="size-3" />
             </button>
@@ -203,10 +222,29 @@ export function ItemForm({ id, initial, onSubmit, error }: Props) {
         />
       </div>
 
-      <details className="group text-sm">
+      <details
+        className="group text-sm"
+        open={photoOpen}
+        onToggle={(e) => setPhotoOpen(e.currentTarget.open)}
+      >
         <summary className="cursor-pointer text-muted-foreground select-none hover:text-foreground">
-          Image link
+          {f.image_url ? "Photo link" : "Add a photo"}
         </summary>
+        {showPhotoHelp && store && (
+          <div className="mt-2 space-y-1 text-xs text-muted-foreground">
+            <p>
+              {noPhoto === "blocked"
+                ? `${store.name} doesn't let us grab its photos, so gifters will see the ${store.name} logo instead.`
+                : noPhoto === "missing"
+                  ? `We couldn't find a photo at that link, so gifters will see the ${store.name} logo instead.`
+                  : `Gifters will see the ${store.name} logo until you add a photo.`}
+            </p>
+            <p>
+              To add one, open the product page, right-click or press and hold the photo, choose
+              Copy Image Address, and paste it here.
+            </p>
+          </div>
+        )}
         <Input
           className="mt-2"
           type="url"
@@ -214,7 +252,7 @@ export function ItemForm({ id, initial, onSubmit, error }: Props) {
           placeholder="https://…"
           value={f.image_url}
           onChange={(e) => set("image_url", e.target.value)}
-          aria-label="Image link"
+          aria-label="Photo link"
         />
       </details>
 

@@ -13,6 +13,7 @@ export type Item = {
   title: string
   url: string | null
   image_url: string | null
+  image_bg: string | null
   price_text: string | null
   notes: string | null
   priority: Priority

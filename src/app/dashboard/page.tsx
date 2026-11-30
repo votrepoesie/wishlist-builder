@@ -46,7 +46,7 @@ async function Dashboard() {
   // NOTE: never select from `claims` here — owners must not see who bought what.
   const { data: items } = await supabase
     .from("items")
-    .select("id, title, url, image_url, price_text, notes, priority, position")
+    .select("id, title, url, image_url, image_bg, price_text, notes, priority, position")
     .eq("list_id", list.id)
     .is("archived_at", null)
     .order("position")

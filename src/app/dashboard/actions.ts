@@ -2,6 +2,7 @@
 
 import { revalidatePath } from "next/cache"
 import { z } from "zod"
+import { analyzeImageBg } from "@/lib/image-bg"
 import { createClient } from "@/lib/supabase/server"
 
 export type ActionResult = { ok: true } | { ok: false; error: string }
@@ -61,7 +62,8 @@ export async function createItem(input: ItemInput): Promise<ActionResult> {
   try {
     const data = ItemInput.parse(input)
     const { supabase, listId } = await getOwnerContext()
-    const { error } = await supabase.from("items").insert({ ...data, list_id: listId })
+    const image_bg = data.image_url ? await analyzeImageBg(data.image_url) : null
+    const { error } = await supabase.from("items").insert({ ...data, image_bg, list_id: listId })
     if (error) throw error
     revalidatePath("/dashboard")
     return { ok: true }
@@ -74,7 +76,21 @@ export async function updateItem(id: string, input: ItemInput): Promise<ActionRe
   try {
     const data = ItemInput.parse(input)
     const { supabase, listId } = await getOwnerContext()
-    const { error } = await supabase.from("items").update(data).eq("id", id).eq("list_id", listId)
+    const { data: existing } = await supabase
+      .from("items")
+      .select("image_url, image_bg")
+      .eq("id", id)
+      .eq("list_id", listId)
+      .single()
+    const image_bg =
+      !data.image_url ? null
+        : existing?.image_url === data.image_url && existing.image_bg ? existing.image_bg
+        : await analyzeImageBg(data.image_url)
+    const { error } = await supabase
+      .from("items")
+      .update({ ...data, image_bg })
+      .eq("id", id)
+      .eq("list_id", listId)
     if (error) throw error
     revalidatePath("/dashboard")
     return { ok: true }

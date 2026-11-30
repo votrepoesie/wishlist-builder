@@ -19,6 +19,7 @@ import { Button } from "@/components/ui/button"
 import {
   DropdownMenu,
   DropdownMenuContent,
+  DropdownMenuGroup,
   DropdownMenuItem,
   DropdownMenuLabel,
   DropdownMenuSeparator,
@@ -147,9 +148,11 @@ export function OwnerList({ list, items, account }: { list: List; items: OwnerIt
               <MoreHorizontal />
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end" className="min-w-48">
-              <DropdownMenuLabel className="truncate font-normal text-muted-foreground">
-                {unsaved ? "Saved on this device only" : (account.email ?? account.pendingEmail)}
-              </DropdownMenuLabel>
+              <DropdownMenuGroup>
+                <DropdownMenuLabel className="truncate font-normal text-muted-foreground">
+                  {unsaved ? "Saved on this device only" : (account.email ?? account.pendingEmail)}
+                </DropdownMenuLabel>
+              </DropdownMenuGroup>
               <DropdownMenuSeparator />
               {unsaved ? (
                 <DropdownMenuItem onClick={focusSaveEmail}>
@@ -196,7 +199,7 @@ export function OwnerList({ list, items, account }: { list: List; items: OwnerIt
                   className="flex min-w-0 flex-1 items-start gap-3 text-left sm:gap-4"
                   aria-label={`Edit ${item.title}`}
                 >
-                  <ItemThumb src={item.image_url} className="size-16 sm:size-20" />
+                  <ItemThumb src={item.image_url} bg={item.image_bg} url={item.url} className="size-16 sm:size-20" />
                   <div className="min-w-0 flex-1 space-y-1">
                     <p className="font-medium break-words">{item.title}</p>
                     <div className="flex flex-wrap items-center gap-2 text-sm text-muted-foreground">

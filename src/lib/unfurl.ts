@@ -2,7 +2,13 @@ import "server-only"
 import { lookup } from "node:dns/promises"
 import { isIP } from "node:net"
 
-export type Unfurled = { title?: string; image?: string; price?: string }
+export type Unfurled = {
+  title?: string
+  image?: string
+  price?: string
+  /** The store refused our request (bot wall etc.); title, if any, is a guess from the URL. */
+  blocked?: true
+}
 
 const MAX_BYTES = 4_000_000
 const TIMEOUT_MS = 8000
@@ -39,7 +45,7 @@ async function assertPublicUrl(url: URL) {
   if (!addrs.length || addrs.some((a) => isPrivateIp(a.address))) throw new Error("private address")
 }
 
-async function safeFetch(input: URL, accept: string, signal: AbortSignal) {
+export async function safeFetch(input: URL, accept: string, signal: AbortSignal) {
   let url = input
   for (let i = 0; i <= MAX_REDIRECTS; i++) {
     await assertPublicUrl(url)
@@ -66,7 +72,7 @@ async function safeFetch(input: URL, accept: string, signal: AbortSignal) {
     }
     reader.cancel().catch(() => {})
     return {
-      body: new TextDecoder().decode(Buffer.concat(chunks)),
+      bytes: Buffer.concat(chunks),
       finalUrl: url,
       contentType: res.headers.get("content-type") ?? "",
     }
@@ -225,13 +231,37 @@ async function fromShopify(pageUrl: URL, html: string, signal: AbortSignal) {
   const handle = pageUrl.pathname.match(/\/products\/([^/?#]+)/)?.[1]
   if (!handle) return
   try {
-    const { body } = await safeFetch(new URL(`/products/${handle}.js`, pageUrl), "application/json", signal)
-    const data = JSON.parse(body) as { price?: number; title?: string }
+    const { bytes } = await safeFetch(new URL(`/products/${handle}.js`, pageUrl), "application/json", signal)
+    const data = JSON.parse(bytes.toString("utf8")) as { price?: number; title?: string }
     const currency = html.match(/Shopify\.currency\s*=\s*\{"active":"([A-Z]{3})"/)?.[1]
     return typeof data.price === "number" ? formatPrice(data.price / 100, currency) : undefined
   } catch {
     return
   }
+}
+
+/** Product photo when the page has no og:image (e.g. Amazon). */
+function fromImageMarkup(html: string) {
+  // Amazon main image: hi-res URL, else the largest of its responsive set.
+  const landing = html.match(/<img[^>]+id=["'](?:landingImage|imgBlkFront|ebooksImgBlkFront)["'][^>]*>/i)?.[0]
+  if (landing) {
+    const hires = landing.match(/data-old-hires=["'](https?:[^"']+)["']/i)?.[1]
+    if (hires) return hires
+    const dynamic = landing.match(/data-a-dynamic-image=["']([^"']+)["']/i)?.[1]
+    if (dynamic) {
+      try {
+        const sizes = JSON.parse(decodeEntities(dynamic)) as Record<string, [number, number]>
+        const best = Object.entries(sizes).sort((a, b) => b[1][0] - a[1][0])[0]?.[0]
+        if (best) return best
+      } catch {}
+    }
+    const src = landing.match(/\ssrc=["'](https?:[^"']+)["']/i)?.[1]
+    if (src) return src
+  }
+  const imageSrc = html.match(/<link[^>]+rel=["']image_src["'][^>]*href=["']([^"']+)["']/i)?.[1]
+  if (imageSrc) return decodeEntities(imageSrc)
+  const micro = html.match(/itemprop=["']image["'][^>]*(?:content|src)=["']([^"']+)["']/i)?.[1]
+  if (micro) return decodeEntities(micro)
 }
 
 function cleanTitle(raw: string, url: URL) {
@@ -250,24 +280,74 @@ function cleanTitle(raw: string, url: URL) {
   return t.trim()
 }
 
+/**
+ * Best-guess name from the URL slug, for stores that block server fetches
+ * (e.g. Cloudflare bot challenges): /product/polartec-thermal-pro-1%2F2-zip/135462.html
+ * → "Polartec Thermal Pro 1/2 Zip".
+ */
+export function titleFromUrl(input: string): string | undefined {
+  let url: URL
+  try {
+    url = new URL(input)
+  } catch {
+    return
+  }
+  const words = (seg: string) => {
+    let s = seg
+    try {
+      s = decodeURIComponent(seg)
+    } catch {}
+    return s
+      .replace(/\.(html?|php|aspx?)$/i, "")
+      .replace(/[-_+]+/g, " ")
+      .replace(/\s+/g, " ")
+      // Trailing SKU-ish code, e.g. "... shoes 6n3vKB".
+      .replace(/\s(?=\S*\d)(?=\S*[a-z])\S{5,}$/i, "")
+      .trim()
+  }
+  const best = url.pathname
+    .split("/")
+    .map(words)
+    // Needs real words: skip ids, locales and short route names like "product".
+    .filter((w) => w.includes(" ") && (w.match(/[a-z]/gi)?.length ?? 0) >= 6)
+    .sort((a, b) => b.length - a.length)[0]
+  if (!best) return
+  return best
+    .split(" ")
+    .map((w) => (w === w.toLowerCase() ? w.charAt(0).toUpperCase() + w.slice(1) : w))
+    .join(" ")
+    .slice(0, 200)
+}
+
+const BLOCK_PAGE_TITLES = /^(just a moment|attention required|access denied|robot or human|are you a robot|pardon our interruption)/i
+
 // ---------- main ----------
 
 export async function unfurl(input: string): Promise<Unfurled> {
   const signal = AbortSignal.timeout(TIMEOUT_MS)
-  const { body: html, finalUrl, contentType } = await safeFetch(
-    new URL(input),
-    BROWSER_HEADERS.accept,
-    signal
-  )
+  let fetched: Awaited<ReturnType<typeof safeFetch>>
+  try {
+    fetched = await safeFetch(new URL(input), BROWSER_HEADERS.accept, signal)
+  } catch {
+    // Blocked or unreachable: the URL itself is all we have.
+    return { title: titleFromUrl(input), blocked: true }
+  }
+  const { bytes, finalUrl, contentType } = fetched
   if (!contentType.includes("html")) throw new Error("not html")
+  const html = bytes.toString("utf8")
+  const pageTitle = html.match(/<title[^>]*>([^<]*)<\/title>/i)?.[1] ?? ""
+  if (BLOCK_PAGE_TITLES.test(decodeEntities(pageTitle))) return { title: titleFromUrl(input), blocked: true }
 
   const ld = fromJsonLd(html)
 
   const title =
     ld.title ??
     metaContent(html, ["og:title", "twitter:title"]) ??
-    decodeEntities(html.match(/<title[^>]*>([^<]*)<\/title>/i)?.[1] ?? "")
-  const image = ld.image ?? metaContent(html, ["og:image:secure_url", "og:image", "twitter:image"])
+    (decodeEntities(pageTitle) || titleFromUrl(input))
+  const image =
+    ld.image ??
+    metaContent(html, ["og:image:secure_url", "og:image", "twitter:image"]) ??
+    fromImageMarkup(html)
   const price =
     ld.price ??
     fromMeta(html) ??
